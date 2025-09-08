@@ -1,0 +1,5 @@
+web_port: 8080
+web_pkg_debian: nginx
+web_pkg_redhat: nginx
+site_name: sjsu-site
+index_title: "Hello World"

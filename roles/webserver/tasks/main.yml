@@ -1,0 +1,141 @@
+---
+# Use tags so you can run either deploy or undeploy
+- name: Gather OS facts (needed for conditional tasks)
+  setup:
+    filter: ansible_os_family
+    gather_subset:
+      - min
+  tags: [deploy, undeploy]
+
+- name: Ensure package cache is up to date (Debian/Ubuntu)
+  apt:
+    update_cache: yes
+    cache_valid_time: 3600
+  when: ansible_os_family == "Debian"
+  tags: [deploy]
+
+- name: Install NGINX (Debian/Ubuntu)
+  apt:
+    name: "{{ web_pkg_debian }}"
+    state: present
+  when: ansible_os_family == "Debian"
+  tags: [deploy]
+
+- name: Install NGINX (RHEL/CentOS/Amazon Linux)
+  yum:
+    name: "{{ web_pkg_redhat }}"
+    state: present
+  when: ansible_os_family == "RedHat"
+  tags: [deploy]
+
+- name: Create web root
+  file:
+    path: "/var/www/{{ site_name }}"
+    state: directory
+    owner: root
+    group: root
+    mode: '0755'
+  tags: [deploy]
+
+- name: Deploy index.html with SJSU ID
+  template:
+    src: "index.html.j2"
+    dest: "/var/www/{{ site_name }}/index.html"
+    owner: root
+    group: root
+    mode: '0644'
+  tags: [deploy]
+
+- name: Drop NGINX site config
+  template:
+    src: "site.conf.j2"
+    dest: "/etc/nginx/sites-available/{{ site_name }}.conf"
+    owner: root
+    group: root
+    mode: '0644'
+  notify: reload nginx
+  when: ansible_os_family == "Debian"
+  tags: [deploy]
+
+- name: Enable site (Debian/Ubuntu style)
+  file:
+    src: "/etc/nginx/sites-available/{{ site_name }}.conf"
+    dest: "/etc/nginx/sites-enabled/{{ site_name }}.conf"
+    state: link
+  when: ansible_os_family == "Debian"
+  notify: reload nginx
+  tags: [deploy]
+
+- name: Disable default site if present (Debian/Ubuntu)
+  file:
+    path: "/etc/nginx/sites-enabled/default"
+    state: absent
+  when: ansible_os_family == "Debian"
+  notify: reload nginx
+  tags: [deploy]
+
+- name: Basic NGINX config for RedHat-family (no sites-enabled)
+  copy:
+    dest: /etc/nginx/conf.d/{{ site_name }}.conf
+    content: |
+      {{ lookup('template', 'site.conf.j2') }}
+  when: ansible_os_family == "RedHat"
+  notify: reload nginx
+  tags: [deploy]
+
+- name: Ensure NGINX is running and enabled
+  service:
+    name: nginx
+    state: started
+    enabled: yes
+  tags: [deploy]
+
+# ---------------- UNDEPLOY ----------------
+- name: Stop and disable NGINX
+  service:
+    name: nginx
+    state: stopped
+    enabled: no
+  tags: [undeploy]
+
+- name: Remove site config (Debian/Ubuntu)
+  file:
+    path: "/etc/nginx/sites-enabled/{{ site_name }}.conf"
+    state: absent
+  when: ansible_os_family == "Debian"
+  tags: [undeploy]
+
+- name: Remove site available config (Debian/Ubuntu)
+  file:
+    path: "/etc/nginx/sites-available/{{ site_name }}.conf"
+    state: absent
+  when: ansible_os_family == "Debian"
+  tags: [undeploy]
+
+- name: Remove site config (RedHat-family)
+  file:
+    path: "/etc/nginx/conf.d/{{ site_name }}.conf"
+    state: absent
+  when: ansible_os_family == "RedHat"
+  tags: [undeploy]
+
+- name: Remove web root
+  file:
+    path: "/var/www/{{ site_name }}"
+    state: absent
+  tags: [undeploy]
+
+- name: Uninstall NGINX (Debian/Ubuntu)
+  apt:
+    name: "{{ web_pkg_debian }}"
+    state: absent
+    purge: yes
+  when: ansible_os_family == "Debian"
+  tags: [undeploy]
+
+- name: Uninstall NGINX (RedHat-family)
+  yum:
+    name: "{{ web_pkg_redhat }}"
+    state: absent
+  when: ansible_os_family == "RedHat"
+  tags: [undeploy]

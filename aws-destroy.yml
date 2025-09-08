@@ -1,0 +1,83 @@
+---
+- name: Destroy AWS EC2 vm1 & vm2 and optional SG/key
+  hosts: localhost
+  connection: local
+  gather_facts: false
+
+  vars:
+    aws_region: us-west-1     # adjust if needed
+    sg_name: sjsu-web-sg
+    key_name: sjsu-key
+    create_keypair: false     # set true only if the provision play created it
+
+  tasks:
+    - name: Get security group ID (if present)
+      amazon.aws.ec2_security_group_info:
+        filters:
+          group-name: "{{ sg_name }}"
+        region: "{{ aws_region }}"
+      register: sginfo
+
+    - name: Set sg_id fact if found
+      set_fact:
+        sg_id: "{{ (sginfo.security_groups | first).group_id }}"
+      when: sginfo.security_groups | length > 0
+
+    - name: Find instances by Project tag
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "tag:Project": "SJSU"
+          "instance-state-name":
+            - pending
+            - running
+            - stopping
+            - stopped
+      register: by_tag
+
+    - name: Find instances by security group (fallback)
+      when: sg_id is defined
+      amazon.aws.ec2_instance_info:
+        region: "{{ aws_region }}"
+        filters:
+          "instance.group-id": "{{ sg_id }}"
+          "instance-state-name":
+            - pending
+            - running
+            - stopping
+            - stopped
+      register: by_sg
+
+    - name: Merge instance IDs
+      set_fact:
+        ids_to_terminate: >-
+          {{
+            (
+              (by_tag.instances | default([])) +
+              (by_sg.instances | default([]))
+            )
+            | map(attribute='instance_id') | unique | list
+          }}
+
+    - name: Terminate instances (if any)
+      when: ids_to_terminate | length > 0
+      amazon.aws.ec2_instance:
+        region: "{{ aws_region }}"
+        state: terminated
+        instance_ids: "{{ ids_to_terminate }}"
+        wait: true
+
+    - name: Delete security group (ignore if in use/absent)
+      amazon.aws.ec2_security_group:
+        name: "{{ sg_name }}"
+        region: "{{ aws_region }}"
+        state: absent
+      ignore_errors: true
+
+    - name: Optionally delete key pair from AWS
+      when: create_keypair | bool
+      amazon.aws.ec2_key:
+        name: "{{ key_name }}"
+        region: "{{ aws_region }}"
+        state: absent
+      ignore_errors: true
